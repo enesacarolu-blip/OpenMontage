@@ -37,23 +37,41 @@ jobs:
           VIDEO_URL: https://youtu.be/nTiDdI3Pld8
         run: |
           mkdir -p reference-output/frames
-          downloaded=""
-          for client in ios tv android; do
-            echo "Trying YouTube player client: $client"
-            if yt-dlp --no-playlist --no-warnings --js-runtimes deno \
-              --extractor-args "youtube:player_client=$client" \
-              --max-filesize 250M \
-              -f "bv*[height<=720]+ba/b[height<=720]" \
-              --merge-output-format mp4 \
-              -o "reference-output/reference.%(ext)s" "$VIDEO_URL"; then
-              downloaded="$client"
-              break
-            fi
-          done
-          test -n "$downloaded" || { echo "All unauthenticated YouTube clients were rejected."; exit 1; }
-          yt-dlp --no-playlist --skip-download --dump-single-json \
-            --js-runtimes deno --extractor-args "youtube:player_client=$downloaded" \
-            "$VIDEO_URL" > reference-output/metadata.json
+          if [ -f reference-input/cabal-warrior.mp4 ]; then
+            echo "Using uploaded reference video from reference-input/"
+            cp reference-input/cabal-warrior.mp4 reference-output/reference.mp4
+            ffprobe -v error -show_entries format=duration:stream=width,height \
+              -of json reference-output/reference.mp4 > reference-output/probe.json
+            python - <<'PY'
+          import json
+          p = json.load(open("reference-output/probe.json"))
+          v = next((s for s in p.get("streams", []) if s.get("codec_type") == "video"), {})
+          f = p.get("format", {})
+          json.dump({"title":"Cabal Mobile Warrior reference","uploader":"User-uploaded reference",
+                     "duration":float(f.get("duration",0)),
+                     "width":v.get("width"),"height":v.get("height")},
+                    open("reference-output/metadata.json","w"), indent=2)
+          PY
+          else
+            echo "No uploaded file found; trying public YouTube URL"
+            downloaded=""
+            for client in ios tv android; do
+              echo "Trying YouTube player client: $client"
+              if yt-dlp --no-playlist --no-warnings --js-runtimes deno \
+                --extractor-args "youtube:player_client=$client" \
+                --max-filesize 250M \
+                -f "bv*[height<=720]+ba/b[height<=720]" \
+                --merge-output-format mp4 \
+                -o "reference-output/reference.%(ext)s" "$VIDEO_URL"; then
+                downloaded="$client"
+                break
+              fi
+            done
+            test -n "$downloaded" || { echo "All unauthenticated YouTube clients were rejected. Upload MP4 to reference-input/cabal-warrior.mp4."; exit 1; }
+            yt-dlp --no-playlist --skip-download --dump-single-json \
+              --js-runtimes deno --extractor-args "youtube:player_client=$downloaded" \
+              "$VIDEO_URL" > reference-output/metadata.json
+          fi
 
       - name: Extract frames and build contact sheet
         run: |

@@ -36,13 +36,23 @@ jobs:
           VIDEO_URL: https://youtu.be/nTiDdI3Pld8
         run: |
           mkdir -p reference-output/frames
-          yt-dlp --no-playlist --no-warnings --js-runtimes deno \
-            --max-filesize 250M \
-            -f "bv*[height<=720]+ba/b[height<=720]" \
-            --merge-output-format mp4 \
-            -o "reference-output/reference.%(ext)s" "$VIDEO_URL"
+          downloaded=""
+          for client in ios tv android; do
+            echo "Trying YouTube player client: $client"
+            if yt-dlp --no-playlist --no-warnings --js-runtimes deno \
+              --extractor-args "youtube:player_client=$client" \
+              --max-filesize 250M \
+              -f "bv*[height<=720]+ba/b[height<=720]" \
+              --merge-output-format mp4 \
+              -o "reference-output/reference.%(ext)s" "$VIDEO_URL"; then
+              downloaded="$client"
+              break
+            fi
+          done
+          test -n "$downloaded" || { echo "All unauthenticated YouTube clients were rejected."; exit 1; }
           yt-dlp --no-playlist --skip-download --dump-single-json \
-            --js-runtimes deno "$VIDEO_URL" > reference-output/metadata.json
+            --js-runtimes deno --extractor-args "youtube:player_client=$downloaded" \
+            "$VIDEO_URL" > reference-output/metadata.json
 
       - name: Extract frames and build contact sheet
         run: |

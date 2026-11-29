@@ -1,4 +1,5 @@
 name: Capture reference video frames
+# Retry path: test alternate unauthenticated YouTube player clients.
 
 on:
   push:

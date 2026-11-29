@@ -1,0 +1,114 @@
+name: Capture reference video frames
+
+on:
+  push:
+    branches:
+      - reference-capture-cabal-warrior
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Python and Deno
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Install media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install "yt-dlp[default]" youtube-transcript-api Pillow
+
+      - name: Download the supplied public reference
+        env:
+          VIDEO_URL: https://youtu.be/nTiDdI3Pld8
+        run: |
+          mkdir -p reference-output/frames
+          yt-dlp --no-playlist --no-warnings --js-runtimes deno \
+            --max-filesize 250M \
+            -f "bv*[height<=720]+ba/b[height<=720]" \
+            --merge-output-format mp4 \
+            -o "reference-output/reference.%(ext)s" "$VIDEO_URL"
+          yt-dlp --no-playlist --skip-download --dump-single-json \
+            --js-runtimes deno "$VIDEO_URL" > reference-output/metadata.json
+
+      - name: Extract frames and build contact sheet
+        run: |
+          python - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
+
+          root = Path("reference-output")
+          video = next(root.glob("reference.mp4"))
+          info = json.loads((root / "metadata.json").read_text())
+          duration = float(info.get("duration") or 0)
+          if duration <= 0:
+              raise SystemExit("Video duration could not be determined")
+          count = min(24, max(8, int(duration // 1.5) + 1))
+          times = [duration * i / (count - 1) for i in range(count)]
+          for i, ts in enumerate(times, 1):
+              out = root / "frames" / f"frame-{i:02d}.jpg"
+              subprocess.run([
+                  "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                  "-ss", str(ts), "-i", str(video), "-frames:v", "1",
+                  "-vf", "scale=480:-2", "-q:v", "2", str(out)
+              ], check=True)
+          thumbs = []
+          font = ImageFont.load_default()
+          for i, ts in enumerate(times, 1):
+              im = Image.open(root / "frames" / f"frame-{i:02d}.jpg").convert("RGB")
+              im.thumbnail((480, 270))
+              tile = Image.new("RGB", (500, 305), "white")
+              tile.paste(im, ((500-im.width)//2, 8))
+              d = ImageDraw.Draw(tile)
+              d.text((12, 282), f"Frame {i:02d}  |  {ts:.2f}s", fill="black", font=font)
+              thumbs.append(tile)
+          cols, rows = 4, (len(thumbs)+3)//4
+          sheet = Image.new("RGB", (cols*500, rows*305), "#20242b")
+          for i, tile in enumerate(thumbs):
+              sheet.paste(tile, ((i%cols)*500, (i//cols)*305))
+          sheet.save(root / "contact-sheet.jpg", quality=92)
+          (root / "capture-summary.txt").write_text(
+              f"Title: {info.get('title','')}\\n"
+              f"Uploader: {info.get('uploader','')}\\n"
+              f"Duration: {duration:.2f}s\\n"
+              f"Resolution: {info.get('width')}x{info.get('height')}\\n"
+              f"Frames: {len(times)}\\n"
+          )
+          PY
+
+      - name: Fetch captions when available
+        continue-on-error: true
+        run: |
+          python - <<'PY'
+          from youtube_transcript_api import YouTubeTranscriptApi
+          import json
+          try:
+              result = YouTubeTranscriptApi().fetch("nTiDdI3Pld8", languages=["en", "tr"])
+              data = [{"text": s.text, "start": s.start, "duration": s.duration}
+                      for s in result.snippets]
+              with open("reference-output/transcript.json", "w", encoding="utf-8") as f:
+                  json.dump(data, f, ensure_ascii=False, indent=2)
+          except Exception as e:
+              open("reference-output/transcript-unavailable.txt", "w").write(str(e))
+          PY
+
+      - name: Upload review package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cabal-warrior-reference-capture
+          path: reference-output/
+          retention-days: 7

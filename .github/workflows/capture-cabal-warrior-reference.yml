@@ -1,5 +1,4 @@
-name: Capture reference video frames
-# Retry path: test alternate unauthenticated YouTube player clients.
+name: Analyze uploaded animation references
 
 on:
   push:
@@ -10,134 +9,84 @@ permissions:
   contents: read
 
 jobs:
-  capture:
+  analyze-gifs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Python and Deno
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
+      - name: Install Pillow
+        run: python -m pip install Pillow
 
-      - name: Install media tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          python -m pip install --upgrade pip
-          python -m pip install "yt-dlp[default]" youtube-transcript-api Pillow
-
-      - name: Download the supplied public reference
-        env:
-          VIDEO_URL: https://youtu.be/nTiDdI3Pld8
-        run: |
-          mkdir -p reference-output/frames
-          if [ -f reference-input/cabal-warrior.mp4 ]; then
-            echo "Using uploaded reference video from reference-input/"
-            cp reference-input/cabal-warrior.mp4 reference-output/reference.mp4
-            ffprobe -v error -show_entries format=duration:stream=width,height \
-              -of json reference-output/reference.mp4 > reference-output/probe.json
-            python - <<'PY'
-          import json
-          p = json.load(open("reference-output/probe.json"))
-          v = next((s for s in p.get("streams", []) if s.get("codec_type") == "video"), {})
-          f = p.get("format", {})
-          json.dump({"title":"Cabal Mobile Warrior reference","uploader":"User-uploaded reference",
-                     "duration":float(f.get("duration",0)),
-                     "width":v.get("width"),"height":v.get("height")},
-                    open("reference-output/metadata.json","w"), indent=2)
-          PY
-          else
-            echo "No uploaded file found; trying public YouTube URL"
-            downloaded=""
-            for client in ios tv android; do
-              echo "Trying YouTube player client: $client"
-              if yt-dlp --no-playlist --no-warnings --js-runtimes deno \
-                --extractor-args "youtube:player_client=$client" \
-                --max-filesize 250M \
-                -f "bv*[height<=720]+ba/b[height<=720]" \
-                --merge-output-format mp4 \
-                -o "reference-output/reference.%(ext)s" "$VIDEO_URL"; then
-                downloaded="$client"
-                break
-              fi
-            done
-            test -n "$downloaded" || { echo "All unauthenticated YouTube clients were rejected. Upload MP4 to reference-input/cabal-warrior.mp4."; exit 1; }
-            yt-dlp --no-playlist --skip-download --dump-single-json \
-              --js-runtimes deno --extractor-args "youtube:player_client=$downloaded" \
-              "$VIDEO_URL" > reference-output/metadata.json
-          fi
-
-      - name: Extract frames and build contact sheet
+      - name: Extract every GIF frame and build review sheets
         run: |
           python - <<'PY'
-          import json, subprocess
-          from pathlib import Path
           from PIL import Image, ImageDraw, ImageFont
-
-          root = Path("reference-output")
-          video = next(root.glob("reference.mp4"))
-          info = json.loads((root / "metadata.json").read_text())
-          duration = float(info.get("duration") or 0)
-          if duration <= 0:
-              raise SystemExit("Video duration could not be determined")
-          count = min(24, max(8, int(duration // 1.5) + 1))
-          times = [duration * i / (count - 1) for i in range(count)]
-          for i, ts in enumerate(times, 1):
-              out = root / "frames" / f"frame-{i:02d}.jpg"
-              subprocess.run([
-                  "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                  "-ss", str(ts), "-i", str(video), "-frames:v", "1",
-                  "-vf", "scale=480:-2", "-q:v", "2", str(out)
-              ], check=True)
-          thumbs = []
-          font = ImageFont.load_default()
-          for i, ts in enumerate(times, 1):
-              im = Image.open(root / "frames" / f"frame-{i:02d}.jpg").convert("RGB")
-              im.thumbnail((480, 270))
-              tile = Image.new("RGB", (500, 305), "white")
-              tile.paste(im, ((500-im.width)//2, 8))
-              d = ImageDraw.Draw(tile)
-              d.text((12, 282), f"Frame {i:02d}  |  {ts:.2f}s", fill="black", font=font)
-              thumbs.append(tile)
-          cols, rows = 4, (len(thumbs)+3)//4
-          sheet = Image.new("RGB", (cols*500, rows*305), "#20242b")
-          for i, tile in enumerate(thumbs):
-              sheet.paste(tile, ((i%cols)*500, (i//cols)*305))
-          sheet.save(root / "contact-sheet.jpg", quality=92)
-          (root / "capture-summary.txt").write_text(
-              f"Title: {info.get('title','')}\\n"
-              f"Uploader: {info.get('uploader','')}\\n"
-              f"Duration: {duration:.2f}s\\n"
-              f"Resolution: {info.get('width')}x{info.get('height')}\\n"
-              f"Frames: {len(times)}\\n"
-          )
-          PY
-
-      - name: Fetch captions when available
-        continue-on-error: true
-        run: |
-          python - <<'PY'
-          from youtube_transcript_api import YouTubeTranscriptApi
+          from pathlib import Path
           import json
-          try:
-              result = YouTubeTranscriptApi().fetch("nTiDdI3Pld8", languages=["en", "tr"])
-              data = [{"text": s.text, "start": s.start, "duration": s.duration}
-                      for s in result.snippets]
-              with open("reference-output/transcript.json", "w", encoding="utf-8") as f:
-                  json.dump(data, f, ensure_ascii=False, indent=2)
-          except Exception as e:
-              open("reference-output/transcript-unavailable.txt", "w").write(str(e))
+
+          src = Path("reference-input")
+          out = Path("reference-output")
+          out.mkdir(exist_ok=True)
+          summary = []
+          font = ImageFont.load_default()
+
+          gifs = sorted(src.glob("*.gif"))
+          if not gifs:
+              raise SystemExit("No GIF files found in reference-input/")
+
+          for gif in gifs:
+              im = Image.open(gif)
+              frame_dir = out / gif.stem / "frames"
+              frame_dir.mkdir(parents=True, exist_ok=True)
+              frames = []
+              durations = []
+              for idx in range(getattr(im, "n_frames", 1)):
+                  im.seek(idx)
+                  frame = im.convert("RGB")
+                  frame.save(frame_dir / f"frame-{idx+1:03d}.jpg", quality=94)
+                  frames.append(frame.copy())
+                  durations.append(im.info.get("duration", 0))
+
+              tiles = []
+              for idx, frame in enumerate(frames):
+                  thumb = frame.copy()
+                  thumb.thumbnail((320, 240))
+                  tile = Image.new("RGB", (340, 275), "white")
+                  tile.paste(thumb, ((340-thumb.width)//2, 6))
+                  ImageDraw.Draw(tile).text((8, 250),
+                      f"Frame {idx+1:03d} | {durations[idx]} ms", fill="black", font=font)
+                  tiles.append(tile)
+
+              cols = 4
+              per_sheet = 40
+              for start in range(0, len(tiles), per_sheet):
+                  batch = tiles[start:start+per_sheet]
+                  rows = (len(batch)+cols-1)//cols
+                  sheet = Image.new("RGB", (cols*340, rows*275), "#20242b")
+                  for j, tile in enumerate(batch):
+                      sheet.paste(tile, ((j%cols)*340, (j//cols)*275))
+                  sheet.save(out / gif.stem / f"contact-sheet-{start//per_sheet+1:02d}.jpg", quality=92)
+
+              info = {
+                  "file": gif.name, "frame_count": len(frames),
+                  "duration_ms": sum(durations),
+                  "width": im.size[0], "height": im.size[1],
+                  "frame_delays_ms": durations
+              }
+              (out / gif.stem / "metadata.json").write_text(
+                  json.dumps(info, indent=2), encoding="utf-8")
+              summary.append(info)
+
+          (out / "summary.json").write_text(
+              json.dumps(summary, indent=2), encoding="utf-8")
+          print(json.dumps(summary, indent=2))
           PY
 
-      - name: Upload review package
+      - name: Upload frame-by-frame review package
         uses: actions/upload-artifact@v4
         with:
-          name: cabal-warrior-reference-capture
+          name: animation-gif-frame-review
           path: reference-output/
           retention-days: 7
